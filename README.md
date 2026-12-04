@@ -77,3 +77,25 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 启动凭证（依赖检查 → 定时任务）
+
+依赖检查的核验结论通过「启动凭证」交给定时任务，固定路由在通用资源路由之前注册
+（`app/routers/startup.py`），跨模块写回走 `store.edit_many` 单事务。
+
+- 前置轮次：`POST /api/dependency/rounds` 登记日结补算结果（`GET` 可查），
+  同一检查+前置+轮次重送走更新；凭证按调度周期采用已补报的最新轮次，
+  因此 R1 先运行却晚于 R2 补报时仍记录实际采用的轮次。
+- 启动凭证：`POST /api/dependency/vouchers` 领取，记录实际采用的前置轮次、
+  超时截止与未就绪前置；同一预定时刻重送只返回同一张凭证（`重复请求=true`）。
+- 到点核验：`POST /api/dependency/vouchers/{id}/evaluate`，
+  阈值内补齐转「可启动」；等待超过超时阈值则终止为「已超时」，
+  截止之后晚到的轮次不能救活凭证，下游任务不得启动。
+- 定时任务：`POST /api/schedule/run` 凭凭证启动；无凭证、等待中、已超时都拒绝，
+  执行结果回写凭证与依赖待办，重试同一预定时刻只对应一个下游轮次。
+- 依赖待办：`GET /api/dependency/todos` 查询，
+  `POST /api/dependency/todos/{id}/recompute` 供值班员对未启动轮次补算；
+  前置恢复后在新的预定时刻（如 09:20）重新办理凭证即可重新调度。
+- 凭证状态：等待中 / 可启动 / 已超时 / 已执行；待办状态：待回写 / 已回写 / 已补算。
+- 核验逻辑见 `app/services/dependency.py` 与 `app/services/schedule.py`，
+  场景测试见 `backend/tests/test_startup_voucher.py`，前端工作台入口为「启动凭证」。
